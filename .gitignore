@@ -1,0 +1,13 @@
+model/__pycache__
+out
+website/
+docs-minimind/
+
+*.pth
+*.bin
+*.safetensors
+*.pt
+__pycache__/
+*.log
+output/
+wandb/
