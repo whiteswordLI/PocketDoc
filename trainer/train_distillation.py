@@ -1,7 +1,9 @@
 import os
 import sys
 
+#安全操作，就是当直接python一个文件的时候，会认为该文件是__main__，不属于任何包，写在代码里的.trainer等这种会报错
 __package__ = "trainer"
+#把外层加到该文件的搜索库里，这样外面的包的内容也可以import
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import argparse
@@ -18,13 +20,15 @@ from model.model_minimind import MiniMindConfig
 from dataset.lm_dataset import SFTDataset
 from trainer.trainer_utils import get_lr, Logger, is_main_process, lm_checkpoint, init_distributed_mode, setup_seed, init_model, SkipBatchSampler
 
+#忽略所有的警告信息
 warnings.filterwarnings('ignore')
 
 
 def distillation_loss(student_logits, teacher_logits, temperature=1.0, reduction='batchmean'):
     with torch.no_grad():
+        #.detach()禁止反向传播
         teacher_probs = F.softmax(teacher_logits / temperature, dim=-1).detach()
-
+    #pytorch的散度是第一个学生的要是带log的，所以这里需要log一下
     student_log_probs = F.log_softmax(student_logits / temperature, dim=-1)
 
     kl = F.kl_div(
@@ -32,6 +36,7 @@ def distillation_loss(student_logits, teacher_logits, temperature=1.0, reduction
         teacher_probs,
         reduction=reduction
     )
+    #乘以T^2，因为前面散度是除了T的，为了保证梯度不缩小，补偿回来
     return (temperature ** 2) * kl
 
 
@@ -51,11 +56,14 @@ def train_epoch(epoch, loader, iters, teacher_model, lm_config_student, start_st
             param_group['lr'] = lr
 
         # 前向传播（学生模型）
+        #因为要用混合精度所以要用ctx
         with autocast_ctx:
             res = model(X)
             student_logits = res.logits
 
         # 教师模型前向传播（只在eval & no_grad）
+        # 这段其实是不对的，或者说存在一个强假设
+        # 学生模型的词表是老师模型的前缀子集，不然肯定不对
         if teacher_model is not None:
             with torch.no_grad():
                 teacher_logits = teacher_model(X).logits
@@ -74,7 +82,7 @@ def train_epoch(epoch, loader, iters, teacher_model, lm_config_student, start_st
         ce_loss = torch.sum(ce_loss * loss_mask_flat) / loss_mask_flat.sum()
         if lm_config_student.use_moe:
             ce_loss += res.aux_loss
-
+        #蒸馏损失
         # 2) Distillation Loss
         if teacher_model is not None:
             distill_loss = distillation_loss(

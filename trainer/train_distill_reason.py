@@ -51,6 +51,8 @@ def train_epoch(epoch, loader, iters, tokenizer, lm_config, start_step=0, wandb=
                                              ).to(args.device))
             loss_mask = loss_mask.view(-1)
             loss_mask_sum = loss_mask.sum()
+            #这里先对分母进行总体计算，然后再对思考标签增加十倍权重再算分子
+            #整体上来说让梯度对思考标签的惩罚更大
             loss_mask[sp_ids] = 10  # 对思考标签增加10倍权重
             loss_mask = loss_mask.view(Y.size())
             loss = (loss * loss_mask).sum() / loss_mask_sum

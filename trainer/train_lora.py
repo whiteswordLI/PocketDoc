@@ -127,6 +127,7 @@ if __name__ == "__main__":
     
     # ========== 5. 定义模型、应用LoRA、冻结非LoRA参数 ==========
     model, tokenizer = init_model(lm_config, args.from_weight, device=args.device)
+    #修改模型结构添加lora层
     apply_lora(model)
     
     # 统计参数

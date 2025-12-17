@@ -23,7 +23,7 @@ from trainer.trainer_utils import Logger, is_main_process, lm_checkpoint, init_d
 
 warnings.filterwarnings('ignore')
 
-
+#Self-Play Optimization
 class AutoAdaptiveValueTracker:
     """SPO自适应价值追踪器"""
     def __init__(self, rho_mode='kl', rho_const=0.9, D_half=0.06, clip_lower=0.5, clip_upper=0.96):

@@ -62,6 +62,7 @@ def calculate_rewards(prompts, responses, reward_model, reward_tokenizer):
         scale = 3.0
 
         for i in range(batch_size):
+            #num_generation定义了每个sample需要几个RM进行评价
             for j in range(args.num_generations):
                 response_idx = i * args.num_generations + j
                 response = responses[response_idx]
@@ -103,16 +104,22 @@ def grpo_train_epoch(epoch, loader, iters, ref_model, reward_model, reward_token
 
         with torch.no_grad():
             # DDP 模型需要使用 .module 访问 generate 方法
+            # num_return_sequences=args.num_generations，使用相同输入输出n次
+            # 因为是do_sample，所以模型不是贪婪的输出最大的token，而是可能采样较小的概率，然后牵一发而动全身
             model_for_gen = model.module if isinstance(model, DistributedDataParallel) else model
             outputs = model_for_gen.generate(
                 **prompt_inputs, max_new_tokens=args.max_gen_len, do_sample=True, temperature=0.8,
                 num_return_sequences=args.num_generations, pad_token_id=tokenizer.pad_token_id)  # [B*num_gen, P+R]
-
+        #截断回答
         completion_ids = outputs[:, prompt_inputs["input_ids"].size(1):]  # [B*num_gen, R]
-        
-        def get_per_token_logps(mdl, input_ids, n_keep):
+        def get_per_token_logps(models, input_ids, n_keep):
+            #因为input_ids是在torch.no_grad下生成的，后面需要它参与梯度计算，所以这里简单复制一份
+            #inference tensor的话，是不能参与计算的，所以需要复制一份
             input_ids = input_ids.detach().clone() if input_ids.is_inference() else input_ids
-            logits = mdl(input_ids, logits_to_keep=n_keep + 1).logits[:, :-1, :]
+            #logits_to_keep参数控制模型输出logits的长度，这里只输出R个token的logits
+            #因为最后一个logits是用于生成下个token的，所以这里只输出R-1个logits，最后一个logits是没有意义
+            logits = models(input_ids, logits_to_keep=n_keep + 1).logits[:, :-1, :]
+            #这里是记录最终选中的token的logits
             per_token_logps = []
             for logits_row, ids_row in zip(logits, input_ids[:, -n_keep:]):
                 ids_row = ids_row.detach().clone() if ids_row.is_inference() else ids_row
@@ -126,6 +133,7 @@ def grpo_train_epoch(epoch, loader, iters, ref_model, reward_model, reward_token
         completions = tokenizer.batch_decode(completion_ids, skip_special_tokens=True)
         rewards = calculate_rewards(prompts, completions, reward_model, reward_tokenizer).to(args.device)  # [B*num_gen]
 
+        #计算均值和std同时广播到原维度，方便直接矩阵加减
         grouped_rewards = rewards.view(-1, args.num_generations)  # [B, num_gen]
         mean_r = grouped_rewards.mean(dim=1).repeat_interleave(args.num_generations)  # [B*num_gen]
         std_r = grouped_rewards.std(dim=1).repeat_interleave(args.num_generations)  # [B*num_gen]

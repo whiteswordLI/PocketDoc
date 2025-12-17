@@ -21,11 +21,11 @@ def Logger(content):
     if is_main_process():
         print(content)
 
-
+#余弦退火策略，把学习率设置为单调下降的cos曲线，同时采用[1,0.1]的学习率缩放范围
 def get_lr(current_step, total_steps, lr):
     return lr*(0.1 + 0.45*(1 + math.cos(math.pi * current_step / total_steps)))
 
-
+#获取线程数（获取显卡数量）
 def init_distributed_mode():
     if int(os.environ.get("RANK", -1)) == -1:
         return 0  # 非DDP模式
@@ -51,6 +51,7 @@ def lm_checkpoint(lm_config, weight='full_sft', model=None, optimizer=None, epoc
     ckp_path = f'{save_dir}/{weight}_{lm_config.hidden_size}{moe_path}.pth'
     resume_path = f'{save_dir}/{weight}_{lm_config.hidden_size}{moe_path}_resume.pth'
 
+    #保存模式
     if model is not None:
         from torch.nn.parallel import DistributedDataParallel
         state_dict = model.module.state_dict() if isinstance(model, DistributedDataParallel) else model.state_dict()
@@ -74,6 +75,7 @@ def lm_checkpoint(lm_config, weight='full_sft', model=None, optimizer=None, epoc
             'world_size': dist.get_world_size() if dist.is_initialized() else 1,
             'wandb_id': wandb_id
         }
+        #函数声明的时候没有scaler，但是使用的时候传了scaler=scaler,所以kwargs会包含scaler，这里存的是sclaer的参数
         for key, value in kwargs.items():
             if value is not None:
                 if hasattr(value, 'state_dict'):
@@ -88,11 +90,13 @@ def lm_checkpoint(lm_config, weight='full_sft', model=None, optimizer=None, epoc
         torch.save(resume_data, resume_tmp)
         os.replace(resume_tmp, resume_path)
         del state_dict, resume_data
+        #全面扫除
         gc.collect()
         torch.cuda.empty_cache()
     else:  # 加载模式
         if os.path.exists(resume_path):
             ckp_data = torch.load(resume_path, map_location='cpu')
+            #查看之前的进程数量，如果查看不到说明是1单卡，否则是world_size张卡
             saved_ws = ckp_data.get('world_size', 1)
             current_ws = dist.get_world_size() if dist.is_initialized() else 1
             if saved_ws != current_ws:
@@ -103,6 +107,7 @@ def lm_checkpoint(lm_config, weight='full_sft', model=None, optimizer=None, epoc
 
 
 def init_model(lm_config, from_weight='pretrain', tokenizer_path='../model', save_dir='../out', device='cuda'):
+    #又是一个官方分词读取器
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
     model = MiniMindForCausalLM(lm_config)
 
@@ -115,7 +120,7 @@ def init_model(lm_config, from_weight='pretrain', tokenizer_path='../model', sav
     Logger(f'所加载Model可训练参数：{sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6:.3f} 百万')
     return model.to(device), tokenizer
 
-
+#自定义采样器，用于跳过前skip_batches个batch
 class SkipBatchSampler(Sampler):
     def __init__(self, sampler, batch_size, skip_batches=0):
         self.sampler = sampler
@@ -127,6 +132,7 @@ class SkipBatchSampler(Sampler):
         skipped = 0
         for idx in self.sampler:
             batch.append(idx)
+            #当满足跳过的批次后，不再跳过，而是返回当前批次的数据
             if len(batch) == self.batch_size:
                 if skipped < self.skip_batches:
                     skipped += 1
@@ -138,6 +144,7 @@ class SkipBatchSampler(Sampler):
             yield batch
 
     def __len__(self):
+        #向上取整算有几个批次，然后减去跳过的批次数
         total_batches = (len(self.sampler) + self.batch_size - 1) // self.batch_size
         return max(0, total_batches - self.skip_batches)
 

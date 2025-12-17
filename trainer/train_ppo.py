@@ -40,11 +40,12 @@ class CriticModel(MiniMindForCausalLM):
         values = self.value_head(hidden_states).squeeze(-1)
         return values
 
-
+#这里采用的是混合打分方案
 def calculate_rewards(prompts, responses, reward_model, reward_tokenizer):
     """整合所有奖励函数计算总奖励"""
     def reasoning_model_reward(rewards):
         # 1. 格式奖励（仅针对训练推理模型时使用）
+        # 用正则表达式进行匹配，如果符合这两种格式其一，就能拿到0.5分
         pattern = r"^<think>\n.*?\n</think>\n<answer>\n.*?\n</answer>$"
         pattern2 = r"^<think>\n.*?\n</think>\n\n<answer>\n.*?\n</answer>$"
 
@@ -60,7 +61,7 @@ def calculate_rewards(prompts, responses, reward_model, reward_tokenizer):
             else:
                 format_rewards.append(0.0)
         rewards += torch.tensor(format_rewards, device=args.device)
-
+        # Reward Shaping,强化对格式的学习(注意，这里限制了如果靠无限<think>是不行的，防止刷分)
         # 2. 标记奖励（防止严格奖励稀疏，仅针对训练推理模型时使用）
         def mark_num(text):
             reward = 0
@@ -88,13 +89,17 @@ def calculate_rewards(prompts, responses, reward_model, reward_tokenizer):
     with torch.no_grad():
         reward_model_scores = []
         for prompt, response in zip(prompts, responses):
+            #这个匹配规则中，括号就是捕获组，因此通过这个捕获规则捕获的内容将是一个元组Tuple
+            #('role','.......')
             pattern = r"<\|im_start\|>(system|user|assistant)\s+(.*?)<\|im_end\|>"
+            #re.DOTALL使得.*可以匹配换行符,findall将返回所有匹配项包含到一个列表中去
             matches = re.findall(pattern, prompt, re.DOTALL)
             messages = [{"role": role, "content": content.strip()} for role, content in matches]
-
+            #加上回答部分
             tmp_chat = messages + [{"role": "assistant", "content": response}]
+            #RM和Actor应该是同一个模型，只是最后变成了一个标量头
             score = reward_model.get_score(reward_tokenizer, tmp_chat)
-
+            # 限制奖励范围，防止极端值影响训练，限制到[-3,3]之间
             scale = 3.0
             score = max(min(score, scale), -scale)
 
@@ -124,8 +129,9 @@ def ppo_train_epoch(epoch, loader, iters, old_actor_model, ref_model, actor_sche
         prompts = batch["prompt"]  # list[str], length B
         enc = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, 
                        max_length=args.max_seq_len).to(args.device)  # input_ids: [B, P], attention_mask: [B, P]
+        #生成一个长度为B的向量，其中每个元素代表prompt的长度
         prompt_lengths = torch.full((enc.input_ids.size(0),), enc.input_ids.shape[1], dtype=torch.long, device=enc.input_ids.device)  # [B]
-
+        #On-policy生成response
         with torch.no_grad():
             # DDP 模型需要使用 .module 访问 generate 方法
             model_for_gen = actor_model.module if isinstance(actor_model, DistributedDataParallel) else actor_model
@@ -133,25 +139,34 @@ def ppo_train_epoch(epoch, loader, iters, old_actor_model, ref_model, actor_sche
                 input_ids=enc.input_ids, attention_mask=enc.attention_mask,
                 max_new_tokens=args.max_gen_len, do_sample=True, temperature=0.8,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id)  # [B, P+R]
-
+        #gen_out[i, prompt_lengths[i]:]取第i行，并截到prompt之后的部分
         responses_text = [tokenizer.decode(gen_out[i, prompt_lengths[i]:], skip_special_tokens=True) for i in range(len(prompts))]
         rewards = calculate_rewards(prompts, responses_text, reward_model, reward_tokenizer)  # [B]
 
+        #判断一下哪些是padding的哪些不是，padding符号肯定不参与损失函数的计算
         full_mask = (gen_out != tokenizer.pad_token_id).long()  # [B, P+R]
+        #critic模型需要对序列中的每一个token进行打分，每看到一个字就对该句子的总得分进行预测
         values_seq = critic_model(input_ids=gen_out, attention_mask=full_mask)  # [B, P+R]
+        #之前是生成了一个bool数组，[B,P+R]中，为1的地方就说明不是padding，现在去找最大的非padding的index，然后取该index下的value作为最终的value
         last_indices = (full_mask * torch.arange(full_mask.size(1), device=gen_out.device)).argmax(dim=1)
+        #values->看完整句话后critic的最终预期
         values = values_seq[torch.arange(values_seq.size(0), device=values_seq.device), last_indices]  # [B]
         advantages = rewards - values.detach()  # [B]
 
+        #之前是关了训练进行的，现在开着训练问模型生成这个句子的每个token的概率分布是多少
         logits = actor_model(input_ids=gen_out, attention_mask=full_mask).logits  # [B, P+R, V]
+        #第0个词无预测意义,模型拿着开头的<bos>开始预测
         labels = gen_out[:, 1:].clone()  # [B, P+R-1]
+        #a.gather(dim,index)a沿着dim维度上找出index具体的值
         logp_tokens = F.log_softmax(logits[:, :-1], dim=-1).gather(2, labels.unsqueeze(-1)).squeeze(-1)  # [B, P+R-1]
         seq_len = gen_out.size(1) - 1
+        #制作response的mask，标记prompt后面的部分
         resp_mask = torch.arange(seq_len, device=gen_out.device).unsqueeze(0) >= prompt_lengths.unsqueeze(1)
         final_mask = resp_mask & (~labels.eq(tokenizer.pad_token_id))  # [B, P+R-1]
         actor_logp = (logp_tokens * final_mask).sum(dim=1)  # [B]
 
         with torch.no_grad():
+            #旧模型的logits，用于计算kl散度惩罚
             old_logits = old_actor_model(input_ids=gen_out, attention_mask=full_mask).logits  # [B, P+R, V]
             old_logp_tokens = F.log_softmax(old_logits[:, :-1], dim=-1).gather(2, labels.unsqueeze(-1)).squeeze(-1)  # [B, P+R-1]
             old_logp = (old_logp_tokens * final_mask).sum(dim=1)  # [B]
@@ -170,6 +185,7 @@ def ppo_train_epoch(epoch, loader, iters, old_actor_model, ref_model, actor_sche
         loss = policy_loss + args.vf_coef * value_loss + args.kl_coef * kl_ref  # scalar
         loss.backward()
 
+        #裁剪以后进行更新，更新参数和学习率
         if (step + 1) % args.accumulation_steps == 0:
             clip_grad_norm_(actor_model.parameters(), args.grad_clip)
             clip_grad_norm_(critic_model.parameters(), args.grad_clip)
@@ -182,6 +198,7 @@ def ppo_train_epoch(epoch, loader, iters, old_actor_model, ref_model, actor_sche
             torch.cuda.empty_cache()
 
         if is_main_process():
+            #计算平均response长度，有eos用eos长度，没有的话用最大长度
             response_ids = gen_out[:, enc.input_ids.shape[1]:]
             is_eos = (response_ids == tokenizer.eos_token_id)
             eos_indices = torch.argmax(is_eos.int(), dim=1)
@@ -214,6 +231,7 @@ def ppo_train_epoch(epoch, loader, iters, old_actor_model, ref_model, actor_sche
                    f"Reward: {reward_val:.6f}, KL: {kl_val:.6f}, KL_ref: {kl_ref_val:.6f}, "
                    f"Avg Response Len: {avg_len_val:.2f}, Actor LR: {actor_lr:.2e}, Critic LR: {critic_lr:.2e}")
 
+        #同步旧策略频率
         if (step + 1) % args.update_old_actor_freq == 0:
             state_dict = actor_model.module.state_dict() if isinstance(actor_model, DistributedDataParallel) else actor_model.state_dict()
             old_actor_model.load_state_dict({k: v.detach().cpu() for k, v in state_dict.items()})
@@ -300,6 +318,7 @@ if __name__ == "__main__":
     base_weight = "reason" if args.reasoning == 1 else "full_sft"
     # Actor模型
     actor_model, tokenizer = init_model(lm_config, base_weight, device=args.device)
+    #左侧padding保证在接上response的时候，能够正确地将prompt和response拼接起来
     tokenizer.padding_side = 'left'  # PPO需要左侧padding
     # Old Actor模型
     old_actor_model, _ = init_model(lm_config, base_weight, device=args.device)
@@ -328,6 +347,7 @@ if __name__ == "__main__":
     loader_for_count = DataLoader(train_ds, batch_size=args.batch_size, sampler=train_sampler)
     iters = len(loader_for_count)
     total_optimizer_steps = (iters // args.accumulation_steps) * args.epochs
+    #CosineAnnealingLR，余弦退火学习率调整器
     actor_scheduler = CosineAnnealingLR(actor_optimizer, T_max=total_optimizer_steps, eta_min=args.learning_rate / 10)
     critic_scheduler = CosineAnnealingLR(critic_optimizer, T_max=total_optimizer_steps, eta_min=args.critic_learning_rate / 10)
     
