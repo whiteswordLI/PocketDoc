@@ -11,3 +11,5 @@ __pycache__/
 *.log
 output/
 wandb/
+*.jsonl
+nohup.out

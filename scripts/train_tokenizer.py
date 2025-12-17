@@ -11,7 +11,9 @@ import os
 
 random.seed(42)
 
-
+#这个pretrain_hq.jsonl是经过数据清洗的匠数大模型数据集的中文部分，
+#提取了字符数<512长度的1.6GB语料
+#数据格式为{"text":"..."}
 def train_tokenizer():
     # 读取JSONL文件并提取文本数据
     def read_texts_from_jsonl(file_path):
@@ -22,8 +24,9 @@ def train_tokenizer():
 
     data_path = '../dataset/pretrain_hq.jsonl'
 
-    # 初始化tokenizer
+    # 初始化tokenizer，用BPE算法
     tokenizer = Tokenizer(models.BPE())
+    #定义预分词方式，采用字节级别的，因为是中文，所以不需要特地处理空格这个问题
     tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
 
     # 定义特殊token
@@ -34,6 +37,7 @@ def train_tokenizer():
         vocab_size=6400,
         special_tokens=special_tokens,  # 确保这三个token被包含
         show_progress=True,
+        #基础字符参数，这个地方定义了256个字节作为基础符号
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet()
     )
 
@@ -59,6 +63,8 @@ def train_tokenizer():
 
     # 手动创建配置文件
     config = {
+        #在处理文本时，不要自动在开头加 <|im_start|>（bos） 或在结尾加 <|im_end|>(eos)。
+        #因为在eval_llm.py中，手动处理了
         "add_bos_token": False,
         "add_eos_token": False,
         "add_prefix_space": False,
@@ -94,6 +100,7 @@ def train_tokenizer():
         "eos_token": "<|im_end|>",
         "legacy": True,
         "model_max_length": 32768,
+        #用eof来填充长度不够的序列
         "pad_token": "<|endoftext|>",
         "sp_model_kwargs": {},
         "spaces_between_special_tokens": False,

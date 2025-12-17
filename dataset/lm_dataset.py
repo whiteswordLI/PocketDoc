@@ -35,19 +35,26 @@ class PretrainDataset(Dataset):
         sample = self.samples[index]
 
         # 构建输入文本
+        #使用tokenizer对文本进行编码，返回input_ids和loss_mask
         encoding = self.tokenizer(
             str(sample['text']),
             max_length=self.max_length,
             padding='max_length',
+            #截断控制参数，超出最大文本长度就截断
             truncation=True,
+            #返回的pytorch张量
             return_tensors='pt'
         )
+        #squeeze()用于将张量的维度减少1，即把长度为1的维度去掉,去掉多余维度
         input_ids = encoding.input_ids.squeeze()
+        #记录padding的位置
         loss_mask = (input_ids != self.tokenizer.pad_token_id)
-
+        #X包含除了最后一个token以外的input_ids，Y包含除了第一个token以外的input_ids
         X = torch.tensor(input_ids[:-1], dtype=torch.long)
         Y = torch.tensor(input_ids[1:], dtype=torch.long)
         loss_mask = torch.tensor(loss_mask[1:], dtype=torch.long)
+        # 这是自回归任务
+        # X是输入，所以不包含最后一个，Y是目标输出，所以不包含第一个
         return X, Y, loss_mask
 
 
@@ -220,6 +227,8 @@ class RLAIFDataset(Dataset):
                 samples.append(data)
         return samples
 
+    #输入一段conversation，会将其转换成符合ChatML格式的对话，同时掐掉最后一个assistant的输出
+    #让模型输出，并把原assistant的输出作为对比
     def _create_chat_prompt(self, conversations):
         """构建符合ChatML格式的对话"""
         messages = []
@@ -228,6 +237,7 @@ class RLAIFDataset(Dataset):
             role = 'user' if i % 2 == 0 else 'assistant'
             messages.append({"role": role, "content": turn['content']})
             answer = turn['content']
+        #add_generation_prompt=True,添加special_ids然后让模型生成输出
         return self.tokenizer.apply_chat_template(
             messages[:-1],
             tokenize=False,

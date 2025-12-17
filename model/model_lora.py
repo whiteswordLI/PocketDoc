@@ -20,18 +20,22 @@ class LoRA(nn.Module):
 
 def apply_lora(model, rank=8):
     for name, module in model.named_modules():
+        #这个判断其实有点针对特定模型了，因为在这里我只针对线性层且输入输出维度相等的层加了lora，就是Q,K,V以及最后concat经过的O矩阵
         if isinstance(module, nn.Linear) and module.weight.shape[0] == module.weight.shape[1]:
             lora = LoRA(module.weight.shape[0], module.weight.shape[1], rank=rank).to(model.device)
+            #给对应的module添加lora属性
             setattr(module, "lora", lora)
             original_forward = module.forward
 
-            # 显式绑定
+            # 显式绑定,因为这里的函数是在循环里定义的，如果不用显式绑定吗，
+            # 那么循环结束的时候，所有的module.forward都会指向最后一个forward_with_lora函数
+            #这里这么写的话因为layer1和layer2是显式传入的，所以forward_with_lora也是不同的
             def forward_with_lora(x, layer1=original_forward, layer2=lora):
                 return layer1(x) + layer2(x)
 
             module.forward = forward_with_lora
 
-
+#这段没有合并参数，只是把lora参数保存到文件中，然后加载
 def load_lora(model, path):
     state_dict = torch.load(path, map_location=model.device)
     for name, module in model.named_modules():
