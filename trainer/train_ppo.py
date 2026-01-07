@@ -284,10 +284,11 @@ if __name__ == "__main__":
     parser.add_argument("--kl_coef", type=float, default=0.02, help="KL散度惩罚系数")
     parser.add_argument("--reasoning", type=int, default=1, choices=[0, 1], help='推理模型类型（0=普通模型，1=推理模型）')
     parser.add_argument("--update_old_actor_freq", type=int, default=4, help="更新old_actor_model的频率")
-    parser.add_argument("--reward_model_path", type=str, default="../../internlm2-1_8b-reward", help="Reward模型路径")
+    parser.add_argument("--reward_model_path", type=str, default="../internlm2-1_8b-reward", help="Reward模型路径")
     parser.add_argument('--from_resume', default=0, type=int, choices=[0, 1], help="是否自动检测&续训（0=否，1=是）")
     parser.add_argument("--use_wandb", action="store_true", help="是否使用wandb")
     parser.add_argument("--wandb_project", type=str, default="MiniMind-PPO", help="wandb项目名")
+    parser.add_argument("--base_weight", type = str,default="full_stf_512", help="权重路径")
     args = parser.parse_args()
 
     # ========== 1. 初始化环境和随机种子 ==========
@@ -315,20 +316,19 @@ if __name__ == "__main__":
         wandb.init(project=args.wandb_project, name=wandb_run_name, id=wandb_id, resume=resume)
     
     # ========== 5. 初始化模型和数据 ==========
-    base_weight = "reason" if args.reasoning == 1 else "full_sft"
     # Actor模型
-    actor_model, tokenizer = init_model(lm_config, base_weight, device=args.device)
+    actor_model, tokenizer = init_model(lm_config, args.base_weight, device=args.device)
     #左侧padding保证在接上response的时候，能够正确地将prompt和response拼接起来
     tokenizer.padding_side = 'left'  # PPO需要左侧padding
     # Old Actor模型
-    old_actor_model, _ = init_model(lm_config, base_weight, device=args.device)
+    old_actor_model, _ = init_model(lm_config, args.base_weight, device=args.device)
     old_actor_model = old_actor_model.eval().requires_grad_(False)
     # Reference模型
-    ref_model, _ = init_model(lm_config, base_weight, device=args.device)
+    ref_model, _ = init_model(lm_config, args.base_weight, device=args.device)
     ref_model = ref_model.eval().requires_grad_(False)
     # Critic模型
     moe_suffix = '_moe' if lm_config.use_moe else ''
-    ckp = f'{args.save_dir}/{base_weight}_{lm_config.hidden_size}{moe_suffix}.pth'
+    ckp = f'{args.save_dir}/{args.base_weight}_{lm_config.hidden_size}{moe_suffix}.pth'
     state_dict = torch.load(ckp, map_location=args.device)
     critic_model = CriticModel(lm_config)
     critic_model.load_state_dict(state_dict, strict=False)

@@ -1,5 +1,6 @@
 import argparse
 import random
+import time
 import warnings
 import numpy as np
 import torch
@@ -21,12 +22,13 @@ def init_model(args):
         moe_suffix = '_moe' if args.use_moe else ''
         ckp = f'./{args.save_dir}/{args.weight}_{args.hidden_size}{moe_suffix}.pth'
         model.load_state_dict(torch.load(ckp, map_location=args.device), strict=True)
-        if args.lora_weight != 'None':
-            apply_lora(model)
-            load_lora(model, f'./{args.save_dir}/lora/{args.lora_weight}_{args.hidden_size}.pth')
+        
+        for lora_name in args.lora_weight:
+            if lora_name != 'None':
+                merge_lora(model, f'./{args.save_dir}/lora/{lora_name}_{args.hidden_size}.pth')
     else:
         model = AutoModelForCausalLM.from_pretrained(args.load_from, trust_remote_code=True)
-    print(f'MiniMind模型参数: {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M(illion)')
+    #print(f'MiniMind模型参数: {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M(illion)')
     return model.eval().to(args.device), tokenizer
 
 def main():
@@ -34,7 +36,7 @@ def main():
     parser.add_argument('--load_from', default='model', type=str, help="模型加载路径（model=原生torch权重，其他路径=transformers格式）")
     parser.add_argument('--save_dir', default='out', type=str, help="模型权重目录")
     parser.add_argument('--weight', default='full_sft', type=str, help="权重名称前缀（pretrain, full_sft, rlhf, reason, ppo_actor, grpo, spo）")
-    parser.add_argument('--lora_weight', default='None', type=str, help="LoRA权重名称（None表示不使用，可选：lora_identity, lora_medical）")
+    parser.add_argument('--lora_weight', default=[], nargs='*', help="LoRA权重名,按列表进行读取")
     parser.add_argument('--hidden_size', default=512, type=int, help="隐藏层维度（512=Small-26M, 640=MoE-145M, 768=Base-104M）")
     parser.add_argument('--num_hidden_layers', default=8, type=int, help="隐藏层数量（Small/MoE=8, Base=16）")
     parser.add_argument('--use_moe', default=0, type=int, choices=[0, 1], help="是否使用MoE架构（0=否，1=是）")
@@ -53,7 +55,6 @@ def main():
         '请用Python写一个计算斐波那契数列的函数',
         '解释一下"光合作用"的基本过程',
         '如果明天下雨，我应该如何出门',
-        '比较一下猫和狗作为宠物的优缺点',
         '解释什么是机器学习',
         '推荐一些中国的美食'
     ]
@@ -100,6 +101,6 @@ def main():
         response = tokenizer.decode(generated_ids[0][len(inputs["input_ids"][0]):], skip_special_tokens=True)
         conversation.append({"role": "assistant", "content": response})
         print('\n\n')
-
+        
 if __name__ == "__main__":
     main()

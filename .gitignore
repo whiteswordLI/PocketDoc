@@ -13,3 +13,4 @@ output/
 wandb/
 *.jsonl
 nohup.out
+internlm2-1_8b-reward/

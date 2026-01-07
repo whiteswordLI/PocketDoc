@@ -16,5 +16,13 @@ cd "$PROJECT_ROOT/trainer"
 
 nohup torchrun --nproc_per_node=2 train_full_sft.py \
     --data_path "../dataset/sft_2048.jsonl" \
-    --save_weight "full_stf_2048" \
+    --save_weight "full_sft_2048" \
+    --batch_size 36 \
+    --accumulation_steps 8\
+    --hidden_size 768 \
+    --from_resume 1 \
+    --epochs 1 \
+    --from_weight "full_stf" \
+    --max_seq_len 1000 \
 &
+disown -h

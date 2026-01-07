@@ -255,5 +255,71 @@ class RLAIFDataset(Dataset):
         }
 
 
+class TestDataset(Dataset):
+    def __init__(self, jsonl_path, tokenizer, max_length=1024):
+        super().__init__()
+        self.tokenizer = tokenizer
+        self.max_length = max_length
+        self.samples = self.load_data(jsonl_path)
+
+    def __len__(self):
+        return len(self.samples)
+
+    def load_data(self, path):
+        samples = []
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                try:
+                    data = json.loads(line.strip())
+                    samples.append(data)
+                except:
+                    continue
+        return samples
+
+    def __getitem__(self, index):
+        sample = self.samples[index]
+        
+        # 兼容多种格式
+        if "conversations" in sample:
+            messages = sample["conversations"]
+        elif "messages" in sample:
+            messages = sample["messages"]
+        elif "instruction" in sample and "output" in sample:
+            # Alpaca 格式
+            messages = [
+                {"role": "user", "content": sample["instruction"] + sample.get("input", "")},
+                {"role": "assistant", "content": sample["output"]}
+            ]
+        else:
+            # 无法识别的格式，返回空
+            return {"prompt_ids": torch.tensor([], dtype=torch.long), "reference": ""}
+
+        # 提取 reference (最后一条 assistant 的回复)
+        if messages and messages[-1]['role'] == 'assistant':
+            reference = messages[-1]['content']
+            # 输入是除了最后一条回复之外的所有内容
+            input_msgs = messages[:-1]
+        else:
+            reference = ""
+            input_msgs = messages
+
+        # 使用 chat template 生成 prompt_ids
+        # 注意：这里假设 tokenizer 已经配置好了 chat_template
+        prompt_ids = self.tokenizer.apply_chat_template(
+            input_msgs,
+            tokenize=True,
+            add_generation_prompt=True
+        )
+        
+        # 简单的截断策略：保留最近的上下文
+        if len(prompt_ids) > self.max_length:
+            prompt_ids = prompt_ids[-self.max_length:]
+
+        return {
+            "prompt_ids": torch.tensor(prompt_ids, dtype=torch.long),
+            "reference": reference
+        }
+
+
 if __name__ == "__main__":
     pass

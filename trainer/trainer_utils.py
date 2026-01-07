@@ -11,6 +11,7 @@ import torch.distributed as dist
 from torch.utils.data import Sampler
 from transformers import AutoTokenizer
 from model.model_minimind import MiniMindForCausalLM
+from model.model_lora import merge_lora
 
 
 def is_main_process():
@@ -50,7 +51,7 @@ def lm_checkpoint(lm_config, weight='full_sft', model=None, optimizer=None, epoc
     moe_path = '_moe' if lm_config.use_moe else ''
     ckp_path = f'{save_dir}/{weight}_{lm_config.hidden_size}{moe_path}.pth'
     resume_path = f'{save_dir}/{weight}_{lm_config.hidden_size}{moe_path}_resume.pth'
-
+    print(resume_path)
     #保存模式
     if model is not None:
         from torch.nn.parallel import DistributedDataParallel
@@ -106,7 +107,7 @@ def lm_checkpoint(lm_config, weight='full_sft', model=None, optimizer=None, epoc
         return None
 
 
-def init_model(lm_config, from_weight='pretrain', tokenizer_path='../model', save_dir='../out', device='cuda'):
+def init_model(lm_config, from_weight='pretrain', tokenizer_path='../model', save_dir='../out', device='cuda',lora_weight=[]):
     #又是一个官方分词读取器
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
     model = MiniMindForCausalLM(lm_config)
@@ -116,6 +117,11 @@ def init_model(lm_config, from_weight='pretrain', tokenizer_path='../model', sav
         weight_path = f'{save_dir}/{from_weight}_{lm_config.hidden_size}{moe_suffix}.pth'
         weights = torch.load(weight_path, map_location=device)
         model.load_state_dict(weights, strict=False)
+        
+        for lora_name in lora_weight:
+            if lora_name != 'None':
+                merge_lora(model, f'{save_dir}/lora/{lora_name}_{lm_config.hidden_size}.pth')
+    
 
     Logger(f'所加载Model可训练参数：{sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6:.3f} 百万')
     return model.to(device), tokenizer
